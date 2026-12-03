@@ -1,0 +1,472 @@
+openapi: 3.1.0
+info:
+  title: Soundverse Enterprise Music API
+  version: 0.1.0
+  description: |
+    A self-service API for asynchronous AI music generation. This public contract is
+    authenticated with a Soundverse secret API key, not a dashboard cookie.
+
+    A creation request is accepted asynchronously (`202`) and can be polled or
+    observed through signed webhooks. Supply an `Idempotency-Key` on every create
+    request. The same key and the same request body return the original logical job;
+    a changed body returns `409`.
+  contact:
+    name: Soundverse API
+servers:
+  - url: http://localhost:3000
+    description: Local Docker development
+tags:
+  - name: Generations
+  - name: Usage
+  - name: Webhooks
+paths:
+  /v1/generations:
+    post:
+      tags: [Generations]
+      summary: Start an asynchronous music generation
+      operationId: createGeneration
+      security:
+        - bearerApiKey: [generations:write]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GenerationCreateRequest'
+            example:
+              prompt: uplifting acoustic pop for a travel vlog, warm guitars
+              duration_sec: 30
+              license: royalty_free
+              instrumental: true
+              metadata:
+                customer_ref: vid_8812
+      responses:
+        '202':
+          description: Generation accepted and queued.
+          headers:
+            RateLimit-Limit: { $ref: '#/components/headers/RateLimitLimit' }
+            RateLimit-Remaining: { $ref: '#/components/headers/RateLimitRemaining' }
+            RateLimit-Reset: { $ref: '#/components/headers/RateLimitReset' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Generation' }
+              example:
+                id: gen_01J9ZK3
+                status: queued
+                license: royalty_free
+                credits_charged: 0
+                output: null
+                model: null
+                created_at: '2026-12-01T02:59:15.286Z'
+                completed_at: null
+                failure: null
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/AuthenticationError' }
+        '403': { $ref: '#/components/responses/AuthorizationError' }
+        '409': { $ref: '#/components/responses/IdempotencyConflict' }
+        '429': { $ref: '#/components/responses/RateLimitError' }
+    get:
+      tags: [Generations]
+      summary: List the account's generations
+      operationId: listGenerations
+      security:
+        - bearerApiKey: [generations:read]
+      parameters:
+        - name: status
+          in: query
+          schema: { $ref: '#/components/schemas/GenerationStatus' }
+        - name: limit
+          in: query
+          description: Maximum records to return (default 20, maximum 100).
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+        - name: cursor
+          in: query
+          description: Opaque pagination cursor returned by a previous response.
+          schema: { type: string }
+      responses:
+        '200':
+          description: A page of generations owned by the authenticated account.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, next_cursor]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/Generation' }
+                  next_cursor:
+                    type: [string, 'null']
+        '401': { $ref: '#/components/responses/AuthenticationError' }
+        '403': { $ref: '#/components/responses/AuthorizationError' }
+        '429': { $ref: '#/components/responses/RateLimitError' }
+  /v1/generations/{generationId}:
+    get:
+      tags: [Generations]
+      summary: Retrieve a generation and its result when complete
+      operationId: getGeneration
+      security:
+        - bearerApiKey: [generations:read]
+      parameters:
+        - $ref: '#/components/parameters/GenerationId'
+      responses:
+        '200':
+          description: A generation owned by the authenticated account.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Generation' }
+        '401': { $ref: '#/components/responses/AuthenticationError' }
+        '403': { $ref: '#/components/responses/AuthorizationError' }
+        '404': { $ref: '#/components/responses/NotFoundError' }
+        '429': { $ref: '#/components/responses/RateLimitError' }
+  /v1/generations/{generationId}/cancel:
+    post:
+      tags: [Generations]
+      summary: Cancel a queued or running generation
+      operationId: cancelGeneration
+      security:
+        - bearerApiKey: [generations:write]
+      parameters:
+        - $ref: '#/components/parameters/GenerationId'
+      responses:
+        '200':
+          description: The cancellation request was accepted. A queued job becomes
+            canceled immediately; a running job may remain running until its worker
+            reaches a safe cancellation point.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Generation' }
+        '401': { $ref: '#/components/responses/AuthenticationError' }
+        '403': { $ref: '#/components/responses/AuthorizationError' }
+        '404': { $ref: '#/components/responses/NotFoundError' }
+  /v1/usage:
+    get:
+      tags: [Usage]
+      summary: View current monthly usage and remaining allowance
+      operationId: getUsage
+      security:
+        - bearerApiKey: [generations:read]
+      responses:
+        '200':
+          description: Current account usage. Values are account-wide, never key-wide.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Usage' }
+        '401': { $ref: '#/components/responses/AuthenticationError' }
+        '403': { $ref: '#/components/responses/AuthorizationError' }
+  /v1/audio/{id}:
+    get:
+      tags: [Generations]
+      summary: Fetch completed audio from a signed URL
+      operationId: getGenerationAudio
+      description: |
+        Fetches the audio object for a succeeded generation. This endpoint uses the
+        `expires` and `signature` query parameters from the signed `audio_url` in a
+        generation response; it does not use an API-key bearer header.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Public generation identifier.
+          schema: { type: string, pattern: '^gen_[A-Za-z0-9_-]+$', example: gen_01J9ZK3 }
+        - name: expires
+          in: query
+          required: true
+          description: Unix timestamp at which the signed URL expires.
+          schema: { type: string }
+        - name: signature
+          in: query
+          required: true
+          description: HMAC signature bound to the generation identifier and expiry.
+          schema: { type: string }
+      responses:
+        '200':
+          description: Completed MP3 or WAV audio. The response is not cacheable.
+          headers:
+            Cache-Control:
+              description: The server returns `private, no-store`.
+              schema: { type: string, example: private, no-store }
+          content:
+            audio/mpeg:
+              schema: { type: string, format: binary }
+            audio/wav:
+              schema: { type: string, format: binary }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401':
+          description: The signed URL is invalid or expired.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example:
+                error: { type: authentication_error, code: invalid_audio_url, message: The audio URL is invalid or has expired., request_id: req_01J9ZK3 }
+        '404':
+          description: The succeeded generation or stored audio object is unavailable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example:
+                error: { type: invalid_request_error, code: audio_not_found, message: The audio result does not exist or is no longer available., request_id: req_01J9ZK3 }
+  /v1/webhook_endpoints:
+    post:
+      tags: [Webhooks]
+      summary: Register a webhook endpoint
+      operationId: createWebhookEndpoint
+      security:
+        - bearerApiKey: [generations:write]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [url]
+              properties:
+                url:
+                  type: string
+                  format: uri
+                  description: Public HTTPS URL. Private, loopback, link-local, and
+                    cloud-metadata destinations are rejected.
+                events:
+                  type: array
+                  minItems: 1
+                  maxItems: 2
+                  items:
+                    type: string
+                    enum: [generation.succeeded, generation.failed]
+      responses:
+        '201':
+          description: Endpoint registered. `secret` is returned once; store
+            it to verify deliveries.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [endpoint, secret]
+                properties:
+                  endpoint: { $ref: '#/components/schemas/WebhookEndpoint' }
+                  secret:
+                    type: string
+                    writeOnly: true
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/AuthenticationError' }
+        '403': { $ref: '#/components/responses/AuthorizationError' }
+    get:
+      tags: [Webhooks]
+      summary: List webhook endpoints
+      operationId: listWebhookEndpoints
+      security:
+        - bearerApiKey: [generations:read]
+      responses:
+        '200':
+          description: Webhook endpoints without their signing secrets.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/WebhookEndpoint' }
+        '401': { $ref: '#/components/responses/AuthenticationError' }
+        '403': { $ref: '#/components/responses/AuthorizationError' }
+  /v1/webhook_endpoints/{endpointId}:
+    delete:
+      tags: [Webhooks]
+      summary: Delete a webhook endpoint
+      operationId: deleteWebhookEndpoint
+      security:
+        - bearerApiKey: [generations:write]
+      parameters:
+        - name: endpointId
+          in: path
+          required: true
+          schema: { type: string, format: uuid, example: 123e4567-e89b-12d3-a456-426614174000 }
+      responses:
+        '204': { description: Endpoint deleted. }
+        '401': { $ref: '#/components/responses/AuthenticationError' }
+        '403': { $ref: '#/components/responses/AuthorizationError' }
+        '404': { $ref: '#/components/responses/NotFoundError' }
+components:
+  securitySchemes:
+    bearerApiKey:
+      type: http
+      scheme: bearer
+      bearerFormat: Soundverse secret API key
+      description: 'Use Authorization: Bearer sv_test_... or Authorization: Bearer sv_live_....'
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Unique client-generated key retained for retry safety.
+      schema: { type: string, minLength: 1, maxLength: 255 }
+    GenerationId:
+      name: generationId
+      in: path
+      required: true
+      schema: { type: string, example: gen_01J9ZK3 }
+  headers:
+    RateLimitLimit:
+      description: Maximum accepted authenticated requests in the active rate window.
+      schema: { type: integer }
+    RateLimitRemaining:
+      description: Accepted requests remaining in the active rate window.
+      schema: { type: integer }
+    RateLimitReset:
+      description: Unix timestamp (seconds) at which the limiting window resets.
+      schema: { type: integer }
+    RetryAfter:
+      description: Seconds before a request should be retried.
+      schema: { type: integer }
+  responses:
+    ValidationError:
+      description: Request validation failed.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example:
+            error: { type: invalid_request_error, code: invalid_body, message: 'duration_sec must be between 3 and 600.', request_id: req_01J9ZK3 }
+    AuthenticationError:
+      description: Missing, malformed, revoked, or invalid API key.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example:
+            error: { type: authentication_error, code: invalid_api_key, message: The API key is invalid., request_id: req_01J9ZK3 }
+    AuthorizationError:
+      description: Scope, license, or tenant authorization failed.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example:
+            error: { type: permission_error, code: insufficient_scope, message: 'The API key requires the generations:write scope.', request_id: req_01J9ZK3 }
+    NotFoundError:
+      description: Resource does not exist for this account.
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    IdempotencyConflict:
+      description: The idempotency key was previously used with a different body.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example:
+            error: { type: idempotency_error, code: idempotency_key_reused, message: This Idempotency-Key was already used with a different request body., request_id: req_01J9ZK3 }
+    RateLimitError:
+      description: A request, parallel, or allowance limit was reached.
+      headers:
+        RateLimit-Limit: { $ref: '#/components/headers/RateLimitLimit' }
+        RateLimit-Remaining: { $ref: '#/components/headers/RateLimitRemaining' }
+        RateLimit-Reset: { $ref: '#/components/headers/RateLimitReset' }
+        Retry-After: { $ref: '#/components/headers/RetryAfter' }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example:
+            error: { type: rate_limit_error, code: parallel_limit_reached, message: A generation limit has been reached., request_id: req_01J9ZK3 }
+  schemas:
+    GenerationCreateRequest:
+      type: object
+      additionalProperties: false
+      required: [prompt, duration_sec, license]
+      properties:
+        prompt:
+          type: string
+          minLength: 1
+          maxLength: 4100
+        duration_sec:
+          type: integer
+          minimum: 3
+          maximum: 600
+        license:
+          type: string
+          enum: [royalty_free, sync, full_ownership]
+        instrumental:
+          type: boolean
+          default: false
+        metadata:
+          type: object
+          additionalProperties: true
+          default: {}
+    GenerationStatus:
+      type: string
+      enum: [queued, running, succeeded, failed, canceled]
+    Generation:
+      type: object
+      required: [id, status, license, credits_charged, created_at]
+      properties:
+        id: { type: string, example: gen_01J9ZK3 }
+        status: { $ref: '#/components/schemas/GenerationStatus' }
+        prompt: { type: string, maxLength: 4100 }
+        license: { type: string, enum: [royalty_free, sync, full_ownership] }
+        credits_charged:
+          type: integer
+          minimum: 0
+          description: Final settled charge. It is zero until a live generation succeeds and always zero for test jobs.
+        output:
+          type: [object, 'null']
+          properties:
+            audio_url: { type: string, format: uri }
+            duration_sec: { type: number }
+            format: { type: string, enum: [mp3, wav], example: wav }
+        model: { type: [string, 'null'], example: elevenlabs/music_v2 }
+        created_at: { type: string, format: date-time }
+        completed_at: { type: [string, 'null'], format: date-time }
+        failure:
+          type: [object, 'null']
+          properties:
+            code: { type: string }
+            message: { type: string }
+    Usage:
+      type: object
+      required: [period_start, period_end, allowance, credits_used, credits_reserved,
+        credits_remaining, credits_overage, active_generations, rate_limits]
+      properties:
+        period_start: { type: string, format: date }
+        period_end: { type: string, format: date }
+        allowance: { type: integer }
+        credits_used: { type: integer }
+        credits_reserved: { type: integer }
+        credits_remaining: { type: integer, description: Zero for exhausted Starter allowance or Growth overage. }
+        credits_overage: { type: integer }
+        active_generations: { type: integer }
+        rate_limits:
+          type: object
+          properties:
+            hourly:
+              type: object
+              properties:
+                used: { type: integer }
+                limit: { type: integer }
+                remaining: { type: integer }
+            daily:
+              type: object
+              properties:
+                used: { type: integer }
+                limit: { type: integer }
+                remaining: { type: integer }
+    WebhookEndpoint:
+      type: object
+      required: [id, url, events, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        url: { type: string, format: uri }
+        events:
+          type: array
+          items:
+            type: string
+            enum: [generation.succeeded, generation.failed]
+        created_at: { type: string, format: date-time }
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [type, code, message, request_id]
+          properties:
+            type: { type: string, example: rate_limit_error }
+            code: { type: string, example: parallel_limit_reached }
+            message: { type: string, example: A generation limit has been reached. }
+            request_id: { type: string, example: req_01J9ZK3 }

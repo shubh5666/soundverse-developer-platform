@@ -1,0 +1,26 @@
+# Dependencies and build artefacts
+node_modules/
+dist/
+coverage/
+.vite/
+
+# Local runtime state
+data/
+backend/.test-audio/
+*.log
+postgres-data/
+minio-data/
+
+# Secrets and editor state
+.env
+.env.local
+.env.*.local
+!.env.example
+.DS_Store
+.idea/
+.vscode/
+
+# Test output
+junit.xml
+test-results/
+testing/artifacts/

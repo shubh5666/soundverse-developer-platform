@@ -1,0 +1,11 @@
+{
+  "name": "soundverse-browser-e2e",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node browser-e2e.mjs"
+  },
+  "devDependencies": {
+    "playwright": "1.65.2"
+  }
+}
